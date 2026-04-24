@@ -33,13 +33,41 @@ TEAM_COLOURS = {
     "LSG":  ("#005DB7", "#F57C1F"),
 }
 
-st.set_page_config(page_title="IPL 2026 Live", layout="wide")
+st.set_page_config(page_title="IPL Scores by KJX", layout="wide")
 
 # Custom CSS: big readable score cards, subtle backgrounds, tight spacing.
 st.markdown(
     """
     <style>
-      .block-container { padding-top: 2rem; padding-bottom: 3rem; }
+      @import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Orbitron:wght@600;800&display=swap');
+      .block-container { padding-top: 1.2rem; padding-bottom: 3rem; }
+      .brand-bar {
+          margin: 0 0 18px 0;
+          padding: 18px 24px;
+          border-radius: 14px;
+          background: linear-gradient(135deg, #0B1530 0%, #1E3A8A 45%, #E11D48 100%);
+          box-shadow: 0 4px 18px rgba(0,0,0,0.25);
+          display: flex; align-items: baseline; gap: 18px;
+      }
+      .brand-title {
+          font-family: 'Bebas Neue', 'Impact', sans-serif;
+          font-size: 62px; letter-spacing: 3px; line-height: 1;
+          color: #FFD200;
+          text-shadow: 0 2px 8px rgba(0,0,0,0.35);
+          margin: 0;
+      }
+      .brand-title .red { color: #FFFFFF; }
+      .brand-by {
+          font-family: 'Orbitron', 'Courier New', monospace;
+          font-size: 15px; letter-spacing: 4px; font-weight: 800;
+          color: #F8FAFC; opacity: .85;
+      }
+      .brand-by .kjx {
+          background: linear-gradient(90deg, #FFD200, #FFA500);
+          -webkit-background-clip: text; background-clip: text;
+          -webkit-text-fill-color: transparent;
+          font-size: 22px;
+      }
       .team-card {
           border-radius: 14px;
           padding: 18px 22px;
@@ -216,7 +244,18 @@ if snap is None:
 
 stats = compute(snap)
 
-# --- header strip ---
+# --- brand header ---
+st.markdown(
+    """
+    <div class='brand-bar'>
+      <div class='brand-title'>IPL <span class='red'>SCORES</span></div>
+      <div class='brand-by'>BY <span class='kjx'>KJX</span></div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# --- match context strip ---
 left_h, right_h = st.columns([3, 1])
 with left_h:
     venue = (snap.raw_header.get("venueInfo") or snap.raw_header.get("venue") or {})

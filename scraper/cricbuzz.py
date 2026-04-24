@@ -48,7 +48,7 @@ def discover_ipl_matches(session: Optional[requests.Session] = None) -> list[Mat
     s = session or _session()
     r = s.get(f"{BASE}/cricket-match/live-scores", timeout=20)
     r.raise_for_status()
-    soup = BeautifulSoup(r.text, "lxml")
+    soup = BeautifulSoup(r.text, "html.parser")
 
     seen = set()
     matches: list[MatchLink] = []
