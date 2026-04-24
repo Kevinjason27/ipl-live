@@ -161,6 +161,24 @@ st.markdown(
       }
       .form-W { background: #10B981; }
       .form-L { background: #EF4444; }
+      .watch-row { display: flex; gap: 10px; margin: 0 0 16px 0; flex-wrap: wrap; }
+      .watch-btn {
+          display: inline-flex; align-items: center; gap: 8px;
+          padding: 10px 18px; border-radius: 10px;
+          font-weight: 700; font-size: 13px; letter-spacing: 1px;
+          text-decoration: none !important;
+          transition: transform .08s ease;
+      }
+      .watch-btn:hover { transform: translateY(-1px); text-decoration: none; }
+      .watch-willow {
+          background: linear-gradient(135deg, #1E1B4B 0%, #7C3AED 100%);
+          color: white !important;
+      }
+      .watch-highlights {
+          background: linear-gradient(135deg, #B91C1C 0%, #DC2626 100%);
+          color: white !important;
+      }
+      .watch-btn .ico { font-size: 16px; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -298,6 +316,24 @@ with left_h:
     st.caption(f"{match.title.split('-')[1].strip() if '-' in match.title else ''} · {venue_txt or snap.format}")
 with right_h:
     st.markdown(f"<div style='text-align:right; color:#64748B; font-size:13px'>Updated {snap.fetched_at[11:19]} UTC</div>", unsafe_allow_html=True)
+
+# --- watch buttons (Willow always; YouTube highlights for completed matches) ---
+_t1_full = team_name(snap.team1)
+_t2_full = team_name(snap.team2)
+_is_complete = (snap.state or "").lower() == "complete"
+_yt_query = f"{_t1_full} vs {_t2_full} IPL 2026 highlights".replace(" ", "+")
+_yt_url = f"https://www.youtube.com/results?search_query={_yt_query}"
+
+_buttons = [
+    f"<a class='watch-btn watch-willow' href='https://www.willow.tv/live' target='_blank'>"
+    f"<span class='ico'>📺</span> WATCH ON WILLOW</a>"
+]
+if _is_complete:
+    _buttons.append(
+        f"<a class='watch-btn watch-highlights' href='{_yt_url}' target='_blank'>"
+        f"<span class='ico'>▶</span> HIGHLIGHTS ON YOUTUBE</a>"
+    )
+st.markdown(f"<div class='watch-row'>{''.join(_buttons)}</div>", unsafe_allow_html=True)
 
 # --- team scoreboard row ---
 t1, t2 = snap.team1, snap.team2
