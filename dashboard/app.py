@@ -14,10 +14,15 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scraper.cricbuzz import discover_ipl_matches, fetch_live, pick_live_or_next
-from scraper.stats import compute
+from scraper.stats import compute, overs_to_balls
 from scraper.iplt20 import fetch_match_videos, parse_match_num
 from models.predict import predict_win_prob
 from models.prematch import predict as prematch_predict
+from models.timeline import (
+    find_cricsheet_match, compute_timeline, biggest_moments, player_wpa,
+    _load_model as _load_winprob_model,
+)
+import pandas as pd
 
 REFRESH_SEC = 30
 
@@ -201,6 +206,40 @@ st.markdown(
       }
       .highlight-card .title { font-weight: 600; font-size: 13px; line-height: 1.35; }
       .highlight-card .host { color: #64748B; font-size: 11px; letter-spacing: 1px; margin-top: 4px; }
+      .moment-row {
+          display: flex; align-items: center; gap: 14px;
+          padding: 10px 14px; border-radius: 10px; margin-bottom: 6px;
+          background: #F1F5F9; border-left: 4px solid #94A3B8;
+      }
+      .moment-row.up { border-left-color: #10B981; }
+      .moment-row.down { border-left-color: #EF4444; }
+      .moment-over {
+          font-family: 'Orbitron', monospace; font-weight: 800; font-size: 14px;
+          color: #0F172A; min-width: 54px;
+      }
+      .moment-detail { flex: 1; font-size: 13px; color: #1F2937; }
+      .moment-swing { font-weight: 700; font-size: 14px; font-variant-numeric: tabular-nums; }
+      .moment-swing.up { color: #047857; }
+      .moment-swing.down { color: #B91C1C; }
+      .wpa-bar {
+          display: flex; align-items: center; gap: 10px;
+          padding: 6px 10px; font-size: 13px;
+      }
+      .wpa-bar .name { flex: 0 0 160px; font-weight: 600; color: #111827; }
+      .wpa-bar .trace {
+          flex: 1; height: 12px; background: #E2E8F0; border-radius: 6px;
+          overflow: hidden; position: relative;
+      }
+      .wpa-bar .fill {
+          height: 100%; background: linear-gradient(90deg, #60A5FA, #2563EB);
+      }
+      .wpa-bar .val { min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; color: #334155; }
+      .brief {
+          background: #FEFCE8; border-left: 4px solid #CA8A04;
+          padding: 14px 18px; border-radius: 10px; margin: 12px 0;
+          color: #3F2F00; line-height: 1.55; font-size: 14px;
+      }
+      .brief b { color: #0F172A; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -599,6 +638,215 @@ with c_i:
         st.dataframe(rows, hide_index=True, use_container_width=True)
     else:
         st.caption("Match not yet started.")
+
+# ============================================================
+# UNIQUE FEATURES
+# ============================================================
+
+def _auto_match_brief(snap, stats, p_bat, t1_sh, t2_sh) -> str:
+    """Template-based 2-paragraph summary of the current state."""
+    bat_short = t1_sh if snap.bat_team_id == team_id(snap.team1) else t2_sh
+    bowl_short = t2_sh if bat_short == t1_sh else t1_sh
+
+    if not snap.runs:
+        return (f"<b>{t1_sh}</b> vs <b>{t2_sh}</b> — match hasn't started yet. "
+                f"{snap.status}.")
+
+    parts = []
+    # State summary
+    parts.append(f"<b>{bat_short}</b> are <b>{snap.runs}/{snap.wickets}</b> "
+                 f"after <b>{snap.overs} overs</b> (CRR {snap.current_run_rate}).")
+    # Striker context
+    if snap.striker and snap.striker.get("name"):
+        s = snap.striker
+        parts.append(f"{s['name']} is anchoring at <b>{s['runs']}({s['balls']})</b>, SR {s.get('strikeRate', '—')}.")
+    # Bowler context
+    if snap.bowler_striker and snap.bowler_striker.get("name"):
+        b = snap.bowler_striker
+        parts.append(f"{b['name']} has figures of <b>{b['overs']}-{b['maidens']}-{b['runs']}-{b['wickets']}</b>.")
+    # Chase or set
+    if snap.target and snap.current_innings_id == 2:
+        needed = stats.runs_needed or 0
+        parts.append(
+            f"Chase is <b>{'on' if (p_bat or 0) > 0.5 else 'slipping'}</b>: need "
+            f"<b>{needed} off {stats.balls_remaining} balls</b> at RRR "
+            f"<b>{snap.required_run_rate}</b>."
+        )
+    elif snap.current_innings_id == 1 and stats.projected_innings_runs:
+        parts.append(f"Projected to finish on <b>{stats.projected_innings_runs}</b>.")
+    # Win prob framing
+    if p_bat is not None:
+        winning_team = bat_short if p_bat > 0.5 else bowl_short
+        pct = round((p_bat if p_bat > 0.5 else 1 - p_bat) * 100)
+        parts.append(f"Model favours <b>{winning_team}</b> at <b>{pct}%</b>.")
+    return " ".join(parts)
+
+
+# --- AUTO MATCH BRIEF (always visible when match has started) ---
+if snap.runs is not None:
+    t1_short = team_short(snap.team1)
+    t2_short = team_short(snap.team2)
+    brief_text = _auto_match_brief(snap, stats, p_bat, t1_short, t2_short)
+    st.markdown("<div class='section-title'>📝 MATCH BRIEF</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='brief'>{brief_text}</div>", unsafe_allow_html=True)
+
+
+# --- MATCH PULSE: win-prob timeline + biggest moments + WPA ---
+# Only works for completed matches we have in Cricsheet.
+_is_complete_now = (snap.state or "").lower() == "complete"
+if _is_complete_now:
+    t1_full = team_name(snap.team1)
+    t2_full = team_name(snap.team2)
+
+    @st.cache_data(ttl=3600)
+    def _timeline_bundle(t1, t2):
+        m = find_cricsheet_match(t1, t2)
+        if not m:
+            return None
+        tl = compute_timeline(m)
+        moms = biggest_moments(tl, top_n=5)
+        wpa = player_wpa(tl)
+        match_date = m.get("info", {}).get("dates", [""])[0]
+        return {"timeline": tl, "moments": moms, "wpa": wpa, "date": match_date}
+
+    bundle = _timeline_bundle(t1_full, t2_full)
+    if bundle:
+        tl = bundle["timeline"]
+        t1_sh = team_short(snap.team1)
+        t2_sh = team_short(snap.team2)
+
+        # Orient: always show P(team1 wins), consistent across both innings.
+        t1_full_canon = team_name(snap.team1)
+        chart_data = []
+        for b in tl:
+            p_team1 = b.win_prob_bat if b.bat_team == t1_full_canon else (1 - b.win_prob_bat)
+            chart_data.append({
+                "ball": b.ball_idx,
+                f"{t1_sh} win %": round(p_team1 * 100, 1),
+                f"{t2_sh} win %": round((1 - p_team1) * 100, 1),
+            })
+        df_chart = pd.DataFrame(chart_data).set_index("ball")
+
+        st.divider()
+        st.markdown(f"<div class='section-title'>🔥 MATCH PULSE · {bundle['date']}</div>", unsafe_allow_html=True)
+        st.caption(f"Replaying every delivery through the in-match model. "
+                   f"Based on the most recent {t1_sh} vs {t2_sh} match in our dataset.")
+        st.line_chart(df_chart, height=220, color=["#1E3A8A", "#E11D48"])
+
+        # Biggest moments
+        st.markdown("<div class='section-title'>💥 BIGGEST MOMENTS</div>", unsafe_allow_html=True)
+        for m in bundle["moments"]:
+            evt = "WICKET" if m.is_wicket else (f"{m.runs} run{'s' if m.runs != 1 else ''}")
+            direction_cls = "up" if m.swing > 0 else "down"
+            swing_pct = round(abs(m.swing) * 100)
+            # Which team gained from this swing?
+            gained = m.bat_team if m.swing > 0 else snap.raw_header.get("team1", {}).get("name", "other team")
+            if m.swing < 0:
+                # Bat team lost; bowling team gained — find the bowling team from the current ball
+                gained = snap.team1["name"] if m.bat_team == snap.team2.get("name", "") else snap.team2["name"]
+            try:
+                gained_short = next(
+                    team_short(t) for t in [snap.team1, snap.team2]
+                    if team_name(t) == gained
+                )
+            except StopIteration:
+                gained_short = gained[:3].upper()
+            st.markdown(
+                f"""
+                <div class='moment-row {direction_cls}'>
+                  <div class='moment-over'>{m.over:.1f}</div>
+                  <div class='moment-detail'>
+                    <b>{evt}</b> · {m.batter} vs {m.bowler}
+                    <span style='color:#64748B;'>({int(round(m.win_prob_bat_before * 100))}% → {int(round(m.win_prob_bat_after * 100))}%)</span>
+                  </div>
+                  <div class='moment-swing {direction_cls}'>
+                    {'+' if m.swing > 0 else '-'}{swing_pct}% → {gained_short}
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+        # Top performers by WPA
+        def _wpa_bars(entries, label):
+            if not entries:
+                return
+            st.markdown(f"<div class='section-title'>{label}</div>", unsafe_allow_html=True)
+            top = [(n, v) for n, v in entries[:5] if v > 0]
+            if not top:
+                st.caption("No positive WPA contributors.")
+                return
+            max_v = max(v for _, v in top)
+            for name, v in top:
+                pct = v / max_v * 100
+                st.markdown(
+                    f"""
+                    <div class='wpa-bar'>
+                      <div class='name'>{name}</div>
+                      <div class='trace'><div class='fill' style='width:{pct:.0f}%;'></div></div>
+                      <div class='val'>{v:+.3f}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+        col_b, col_w = st.columns(2)
+        with col_b:
+            _wpa_bars(bundle["wpa"]["batters"], "🏏 TOP BATTERS BY WPA")
+        with col_w:
+            _wpa_bars(bundle["wpa"]["bowlers"], "🎯 TOP BOWLERS BY WPA")
+
+        st.caption(
+            "**WPA** (Win Probability Added) — how much each player shifted their team's "
+            "win % across the match. Positive = hero; negative = costly."
+        )
+
+
+# --- WHAT-IF SIMULATOR (for live / mid-match only) ---
+if snap.runs is not None and (snap.state or "").lower() != "complete":
+    st.divider()
+    st.markdown("<div class='section-title'>🎲 WHAT-IF SIMULATOR</div>", unsafe_allow_html=True)
+    st.caption("Tweak the state and see how the in-match model reacts.")
+    sim_c1, sim_c2, sim_c3 = st.columns(3)
+    extra_wkts = sim_c1.slider("Extra wickets lost", 0, 5, 0)
+    extra_balls = sim_c2.slider("Extra balls bowled", 0, 30, 0)
+    extra_runs = sim_c3.slider("Extra runs scored", 0, 60, 0)
+
+    bundle = _load_winprob_model()
+    model, features = bundle["model"], bundle["features"]
+
+    new_balls_bowled = overs_to_balls(snap.overs or 0) + extra_balls
+    new_wickets = (snap.wickets or 0) + extra_wkts
+    new_runs = (snap.runs or 0) + extra_runs
+    balls_remaining = max(0, 120 - new_balls_bowled)
+    runs_needed = max(0, (snap.target or 0) - new_runs) if snap.target else 0
+    crr = (new_runs / new_balls_bowled * 6) if new_balls_bowled else 0
+    rrr = (runs_needed / balls_remaining * 6) if balls_remaining and snap.target else 0
+
+    feats = {
+        "innings": snap.current_innings_id or 1,
+        "balls_bowled": new_balls_bowled,
+        "balls_remaining": balls_remaining,
+        "wickets": new_wickets,
+        "wickets_in_hand": max(0, 10 - new_wickets),
+        "runs": new_runs,
+        "target": snap.target or 0,
+        "runs_needed": runs_needed,
+        "crr": round(crr, 3),
+        "rrr": round(rrr, 3),
+    }
+    X = pd.DataFrame([feats])[features]
+    sim_p = float(model.predict_proba(X)[0, 1])
+    bat_label = team_short(snap.team1) if snap.bat_team_id == team_id(snap.team1) else team_short(snap.team2)
+    current = round((p_bat or 0.5) * 100)
+    simulated = round(sim_p * 100)
+    delta = simulated - current
+    st.metric(
+        label=f"Simulated P({bat_label} wins)",
+        value=f"{simulated}%",
+        delta=f"{delta:+d}% vs current",
+    )
+
 
 st.caption(f"Source: Cricbuzz · Snapshot {snap.fetched_at}")
 
