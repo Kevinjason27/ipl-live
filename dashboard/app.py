@@ -340,12 +340,8 @@ with right_h:
     st.markdown(f"<div style='text-align:right; color:#64748B; font-size:13px'>Updated {snap.fetched_at[11:19]} UTC</div>", unsafe_allow_html=True)
 
 # --- watch buttons (Willow always; iplt20 highlights for completed matches) ---
-_t1_full = team_name(snap.team1)
-_t2_full = team_name(snap.team2)
 _is_complete = (snap.state or "").lower() == "complete"
 _match_num = parse_match_num(match.title) or parse_match_num(snap.raw_header.get("matchDesc", ""))
-_yt_query = f"{_t1_full} vs {_t2_full} IPL 2026 highlights".replace(" ", "+")
-_yt_url = f"https://www.youtube.com/results?search_query={_yt_query}"
 
 _buttons = [
     f"<a class='watch-btn watch-willow' href='https://www.willow.tv/live' target='_blank'>"
@@ -355,10 +351,6 @@ if _is_complete:
     _buttons.append(
         f"<a class='watch-btn watch-iplt' href='https://www.iplt20.com/videos' target='_blank'>"
         f"<span class='ico'>🎬</span> ALL HIGHLIGHTS ON IPLT20.COM</a>"
-    )
-    _buttons.append(
-        f"<a class='watch-btn watch-highlights' href='{_yt_url}' target='_blank'>"
-        f"<span class='ico'>▶</span> SEARCH YOUTUBE</a>"
     )
 st.markdown(f"<div class='watch-row'>{''.join(_buttons)}</div>", unsafe_allow_html=True)
 
