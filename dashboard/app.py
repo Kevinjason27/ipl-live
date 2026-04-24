@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scraper.cricbuzz import discover_ipl_matches, fetch_live, pick_live_or_next
 from scraper.stats import compute
 from models.predict import predict_win_prob
+from models.prematch import predict as prematch_predict
 
 REFRESH_SEC = 30
 
@@ -127,6 +128,39 @@ st.markdown(
           text-align: center; font-size: 11px; letter-spacing: 1.5px;
           color: #6B7280; margin-top: 6px;
       }
+      .forecast-cta {
+          background: linear-gradient(135deg, #1E3A8A 0%, #4C1D95 100%);
+          border-radius: 14px; padding: 22px 28px; margin: 22px 0;
+          color: white; text-align: center;
+          box-shadow: 0 4px 16px rgba(0,0,0,0.2);
+      }
+      .forecast-cta .emoji { font-size: 32px; }
+      .forecast-cta .title {
+          font-family: 'Bebas Neue', 'Impact', sans-serif;
+          font-size: 32px; letter-spacing: 2px; margin-top: 6px;
+      }
+      .forecast-cta .sub { font-size: 13px; opacity: .85; margin-top: 4px; letter-spacing: 1px; }
+      .forecast-score-row {
+          display: flex; justify-content: space-around; align-items: center;
+          background: #F8FAFC; border-radius: 12px; padding: 14px 18px;
+          margin: 10px 0;
+      }
+      .forecast-score { text-align: center; }
+      .forecast-score .team {
+          font-family: 'Bebas Neue', sans-serif; font-size: 22px; letter-spacing: 2px;
+          color: #0F172A;
+      }
+      .forecast-score .range {
+          font-family: 'Orbitron', monospace; font-size: 26px; font-weight: 800;
+          color: #1E3A8A; margin-top: 2px;
+      }
+      .form-pill {
+          display: inline-block; width: 22px; height: 22px; line-height: 22px;
+          text-align: center; border-radius: 4px; margin-right: 3px;
+          font-size: 12px; font-weight: 700; color: white;
+      }
+      .form-W { background: #10B981; }
+      .form-L { background: #EF4444; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -286,7 +320,94 @@ with col_mid:
 with col_r:
     st.markdown(team_card_html(t2, inn2, is_t2_batting), unsafe_allow_html=True)
 
-# --- win probability bar ---
+# --- pre-match forecast (shown only for upcoming matches) ---
+is_preview = (snap.state or "").lower() == "preview" or "starts at" in (snap.status or "").lower()
+if is_preview:
+    venue_dict = snap.raw_header.get("venueInfo") or snap.raw_header.get("venue") or {}
+    venue_name = venue_dict.get("ground", "") or ""
+    t1_name = team_name(snap.team1)
+    t2_name = team_name(snap.team2)
+
+    st.markdown(
+        f"""
+        <div class='forecast-cta'>
+          <div class='emoji'>🔮</div>
+          <div class='title'>MATCH FORECAST</div>
+          <div class='sub'>{t1_name} vs {t2_name} · click below to reveal predictions</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    with st.expander("View forecast — winner probability, projected scores, H2H, form", expanded=False):
+        try:
+            forecast = prematch_predict(t1_name, t2_name, venue_name)
+        except Exception as e:
+            forecast = None
+            st.error(f"Forecast unavailable: {e}")
+
+        if forecast:
+            # Winner probability bar
+            t1_sh = team_short(snap.team1)
+            t2_sh = team_short(snap.team2)
+            t1_bg, _ = team_colours(snap.team1)
+            t2_bg, _ = team_colours(snap.team2)
+            p1 = round(forecast.p_team1_wins * 100)
+            p2 = 100 - p1
+            st.markdown(
+                f"""
+                <div class='winprob-wrap'>
+                  <div class='winprob-bar'>
+                    <div class='winprob-left' style='background: {t1_bg}; flex: {p1};'>{t1_sh} {p1}%</div>
+                    <div class='winprob-right' style='background: {t2_bg}; flex: {p2};'>{p2}% {t2_sh}</div>
+                  </div>
+                  <div class='winprob-caption'>PREDICTED WINNER</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            # Projected score cards
+            t1_lo, t1_hi = forecast.projected_team1_score
+            t2_lo, t2_hi = forecast.projected_team2_score
+            st.markdown(
+                f"""
+                <div class='forecast-score-row'>
+                  <div class='forecast-score'>
+                    <div class='team'>{t1_sh}</div>
+                    <div class='range'>{t1_lo}-{t1_hi}</div>
+                  </div>
+                  <div style='font-size:22px; color:#94A3B8;'>projected</div>
+                  <div class='forecast-score'>
+                    <div class='team'>{t2_sh}</div>
+                    <div class='range'>{t2_lo}-{t2_hi}</div>
+                  </div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            # Form + H2H summary
+            def form_pills(s: str) -> str:
+                return "".join(f"<span class='form-pill form-{c}'>{c}</span>" for c in s)
+
+            col_t1, col_t2 = st.columns(2)
+            with col_t1:
+                st.markdown(f"**{t1_sh} — recent form**")
+                st.markdown(form_pills(forecast.t1_form_str), unsafe_allow_html=True)
+            with col_t2:
+                st.markdown(f"**{t2_sh} — recent form**")
+                st.markdown(form_pills(forecast.t2_form_str), unsafe_allow_html=True)
+
+            st.caption(f"**Head-to-head** — {t1_sh} vs {t2_sh}: {forecast.h2h_str}")
+            st.caption(forecast.venue_note)
+            st.caption(
+                "Model: gradient-boosted classifier trained on Cricsheet 2008–2023. "
+                "Test accuracy on 2024–25 seasons ~52% — pre-match IPL prediction is hard "
+                "without toss result + playing XI. Use the H2H and form stats as the more reliable signal."
+            )
+
+# --- win probability bar (in-match model) ---
 p_bat = predict_win_prob(snap)
 if p_bat is not None:
     bat_team = t1 if is_t1_batting else (t2 if is_t2_batting else None)
