@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scraper.cricbuzz import discover_ipl_matches, fetch_live, pick_live_or_next
 from scraper.stats import compute
+from scraper.iplt20 import fetch_match_videos, parse_match_num
 from models.predict import predict_win_prob
 from models.prematch import predict as prematch_predict
 
@@ -178,7 +179,28 @@ st.markdown(
           background: linear-gradient(135deg, #B91C1C 0%, #DC2626 100%);
           color: white !important;
       }
+      .watch-iplt {
+          background: linear-gradient(135deg, #1D4ED8 0%, #0EA5E9 100%);
+          color: white !important;
+      }
       .watch-btn .ico { font-size: 16px; }
+      .highlights-grid {
+          display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+          gap: 10px; margin-top: 12px;
+      }
+      .highlight-card {
+          background: #F1F5F9; border: 1px solid #E2E8F0;
+          border-left: 4px solid #0EA5E9; border-radius: 10px;
+          padding: 12px 14px; text-decoration: none !important;
+          color: #0F172A !important; display: block;
+          transition: transform .08s ease, box-shadow .1s ease;
+      }
+      .highlight-card:hover {
+          transform: translateY(-1px);
+          box-shadow: 0 3px 10px rgba(14,165,233,0.18);
+      }
+      .highlight-card .title { font-weight: 600; font-size: 13px; line-height: 1.35; }
+      .highlight-card .host { color: #64748B; font-size: 11px; letter-spacing: 1px; margin-top: 4px; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -317,10 +339,11 @@ with left_h:
 with right_h:
     st.markdown(f"<div style='text-align:right; color:#64748B; font-size:13px'>Updated {snap.fetched_at[11:19]} UTC</div>", unsafe_allow_html=True)
 
-# --- watch buttons (Willow always; YouTube highlights for completed matches) ---
+# --- watch buttons (Willow always; iplt20 highlights for completed matches) ---
 _t1_full = team_name(snap.team1)
 _t2_full = team_name(snap.team2)
 _is_complete = (snap.state or "").lower() == "complete"
+_match_num = parse_match_num(match.title) or parse_match_num(snap.raw_header.get("matchDesc", ""))
 _yt_query = f"{_t1_full} vs {_t2_full} IPL 2026 highlights".replace(" ", "+")
 _yt_url = f"https://www.youtube.com/results?search_query={_yt_query}"
 
@@ -330,10 +353,32 @@ _buttons = [
 ]
 if _is_complete:
     _buttons.append(
+        f"<a class='watch-btn watch-iplt' href='https://www.iplt20.com/videos' target='_blank'>"
+        f"<span class='ico'>🎬</span> ALL HIGHLIGHTS ON IPLT20.COM</a>"
+    )
+    _buttons.append(
         f"<a class='watch-btn watch-highlights' href='{_yt_url}' target='_blank'>"
-        f"<span class='ico'>▶</span> HIGHLIGHTS ON YOUTUBE</a>"
+        f"<span class='ico'>▶</span> SEARCH YOUTUBE</a>"
     )
 st.markdown(f"<div class='watch-row'>{''.join(_buttons)}</div>", unsafe_allow_html=True)
+
+# --- per-match iplt20 highlight cards (completed matches only) ---
+if _is_complete and _match_num:
+    @st.cache_data(ttl=600)
+    def _iplt_videos(num: int):
+        return fetch_match_videos(num)
+
+    vids = _iplt_videos(_match_num)
+    if vids:
+        st.markdown("<div class='section-title'>MATCH HIGHLIGHTS · IPLT20.COM</div>", unsafe_allow_html=True)
+        cards = "".join(
+            f"<a class='highlight-card' href='{url}' target='_blank'>"
+            f"  <div class='title'>{title}</div>"
+            f"  <div class='host'>iplt20.com</div>"
+            f"</a>"
+            for title, url in vids
+        )
+        st.markdown(f"<div class='highlights-grid'>{cards}</div>", unsafe_allow_html=True)
 
 # --- team scoreboard row ---
 t1, t2 = snap.team1, snap.team2
