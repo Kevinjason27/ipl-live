@@ -69,14 +69,23 @@ def _load_model():
         return pickle.load(f)
 
 
-def find_cricsheet_match(team1: str, team2: str, date: Optional[dt.date] = None) -> Optional[dict]:
-    """Find a Cricsheet JSON where the two teams match (date optional)."""
+def find_cricsheet_match(
+    team1: str, team2: str, date: Optional[dt.date] = None
+) -> tuple[Optional[dict], Optional[dt.date], bool]:
+    """Find a Cricsheet match where the two teams match.
+    Returns (match_json, match_date, is_exact_date). If `date` is supplied and
+    not found, falls back to the most recent prior match between these teams
+    with is_exact_date=False."""
     if not _ensure_cricsheet():
-        return None
+        return None, None, False
     t1c, t2c = canon(team1), canon(team2)
     target = {t1c, t2c}
-    best = None
-    best_date = None
+
+    exact: Optional[dict] = None
+    exact_date: Optional[dt.date] = None
+    best: Optional[dict] = None
+    best_date: Optional[dt.date] = None
+
     for p in CRICSHEET_DIR.glob("*.json"):
         try:
             with p.open() as f:
@@ -91,11 +100,15 @@ def find_cricsheet_match(team1: str, team2: str, date: Optional[dt.date] = None)
             md = dt.date.fromisoformat(info.get("dates", [""])[0])
         except Exception:
             continue
-        if date and md != date:
-            continue
+        if date is not None and md == date:
+            exact, exact_date = m, md
+            break
         if best_date is None or md > best_date:
             best, best_date = m, md
-    return best
+
+    if exact is not None:
+        return exact, exact_date, True
+    return best, best_date, False
 
 
 def match_to_balls(match: dict) -> list[dict]:
@@ -281,10 +294,10 @@ def player_wpa(timeline: list[Ball]) -> dict:
 
 
 if __name__ == "__main__":
-    m = find_cricsheet_match("Royal Challengers Bengaluru", "Gujarat Titans")
+    m, md, exact = find_cricsheet_match("Royal Challengers Bengaluru", "Gujarat Titans")
     if not m:
         raise SystemExit("No match found")
-    print(f"Found: {m['info']['teams']} · {m['info']['dates'][0]}")
+    print(f"Found: {m['info']['teams']} · {md}  (exact date match: {exact})")
     tl = compute_timeline(m)
     print(f"Timeline: {len(tl)} balls")
     print(f"Final win_prob (bat team {tl[-1].bat_team}): {tl[-1].win_prob_bat:.3f}")

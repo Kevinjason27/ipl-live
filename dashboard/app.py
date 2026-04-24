@@ -698,18 +698,40 @@ if _is_complete_now:
     t1_full = team_name(snap.team1)
     t2_full = team_name(snap.team2)
 
+    # Try to get the actual live-match date from Cricbuzz matchInfo.startDate (unix ms).
+    _cur_date = None
+    _start_ms = snap.raw_header.get("startDate")
+    if isinstance(_start_ms, (int, float)) and _start_ms > 0:
+        import datetime as _dt
+        try:
+            _cur_date = _dt.datetime.utcfromtimestamp(_start_ms / 1000).date()
+        except Exception:
+            _cur_date = None
+
     @st.cache_data(ttl=3600)
-    def _timeline_bundle(t1, t2):
-        m = find_cricsheet_match(t1, t2)
+    def _timeline_bundle(t1, t2, date_iso):
+        d = None
+        if date_iso:
+            try:
+                import datetime as _dt
+                d = _dt.date.fromisoformat(date_iso)
+            except Exception:
+                pass
+        m, md, exact = find_cricsheet_match(t1, t2, date=d)
         if not m:
             return None
         tl = compute_timeline(m)
         moms = biggest_moments(tl, top_n=5)
         wpa = player_wpa(tl)
-        match_date = m.get("info", {}).get("dates", [""])[0]
-        return {"timeline": tl, "moments": moms, "wpa": wpa, "date": match_date}
+        return {
+            "timeline": tl,
+            "moments": moms,
+            "wpa": wpa,
+            "date": md.isoformat() if md else "",
+            "is_exact_match": exact,
+        }
 
-    bundle = _timeline_bundle(t1_full, t2_full)
+    bundle = _timeline_bundle(t1_full, t2_full, _cur_date.isoformat() if _cur_date else "")
     if bundle:
         tl = bundle["timeline"]
         t1_sh = team_short(snap.team1)
@@ -728,9 +750,20 @@ if _is_complete_now:
         df_chart = pd.DataFrame(chart_data).set_index("ball")
 
         st.divider()
-        st.markdown(f"<div class='section-title'>🔥 MATCH PULSE · {bundle['date']}</div>", unsafe_allow_html=True)
-        st.caption(f"Replaying every delivery through the in-match model. "
-                   f"Based on the most recent {t1_sh} vs {t2_sh} match in our dataset.")
+        _date_label = bundle["date"]
+        st.markdown(f"<div class='section-title'>🔥 MATCH PULSE · {_date_label}</div>", unsafe_allow_html=True)
+        if bundle["is_exact_match"]:
+            st.caption(
+                f"Replaying every delivery of this match through the in-match model."
+            )
+        else:
+            today_iso = _cur_date.isoformat() if _cur_date else "today's match"
+            st.warning(
+                f"⚠️ Today's match ({today_iso}) is not yet in the historical dataset "
+                f"(Cricsheet typically uploads with a ~1 day lag). "
+                f"**Showing the most recent prior {t1_sh} vs {t2_sh} match ({_date_label}) instead** — "
+                f"stats below are from that game, not today's. Check back tomorrow for today's analytics."
+            )
         st.line_chart(df_chart, height=220, color=["#1E3A8A", "#E11D48"])
 
         # Biggest moments
