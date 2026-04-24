@@ -367,24 +367,39 @@ if is_preview:
                 unsafe_allow_html=True,
             )
 
-            # Projected score cards
-            t1_lo, t1_hi = forecast.projected_team1_score
-            t2_lo, t2_hi = forecast.projected_team2_score
+            # Batting-first score projection — main "if they bat first" panel
+            t1_bf_lo, t1_bf_hi, t1_bf_n = forecast.t1_bat_first_proj
+            t2_bf_lo, t2_bf_hi, t2_bf_n = forecast.t2_bat_first_proj
+            st.markdown("<div class='section-title'>IF THEY BAT FIRST</div>", unsafe_allow_html=True)
             st.markdown(
                 f"""
                 <div class='forecast-score-row'>
                   <div class='forecast-score'>
                     <div class='team'>{t1_sh}</div>
-                    <div class='range'>{t1_lo}-{t1_hi}</div>
+                    <div class='range'>{t1_bf_lo}–{t1_bf_hi}</div>
+                    <div style='color:#64748B; font-size:11px; letter-spacing:1px; margin-top:2px;'>
+                      {t1_bf_n} prior 1st-innings
+                    </div>
                   </div>
-                  <div style='font-size:22px; color:#94A3B8;'>projected</div>
+                  <div style='font-size:26px; color:#94A3B8;'>vs</div>
                   <div class='forecast-score'>
                     <div class='team'>{t2_sh}</div>
-                    <div class='range'>{t2_lo}-{t2_hi}</div>
+                    <div class='range'>{t2_bf_lo}–{t2_bf_hi}</div>
+                    <div style='color:#64748B; font-size:11px; letter-spacing:1px; margin-top:2px;'>
+                      {t2_bf_n} prior 1st-innings
+                    </div>
                   </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
+            )
+
+            # General (batting-order-agnostic) projection — for completeness
+            t1_lo, t1_hi = forecast.projected_team1_score
+            t2_lo, t2_hi = forecast.projected_team2_score
+            st.caption(
+                f"General projected totals (either innings): "
+                f"**{t1_sh}** {t1_lo}–{t1_hi}  ·  **{t2_sh}** {t2_lo}–{t2_hi}"
             )
 
             # Form + H2H summary

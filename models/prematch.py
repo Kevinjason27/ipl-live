@@ -199,7 +199,7 @@ def features_as_of(
     t1_venue_wr, t1_venue_n = venue_wr(team1)
     t2_venue_wr, t2_venue_n = venue_wr(team2)
 
-    # Team-venue avg bat score (for projection)
+    # Team-venue avg bat score (for projection, batting-order-agnostic)
     def venue_bat_avg(team: str) -> float:
         at_venue = [m for m in prior if m.venue == venue and team in (m.team1, m.team2)]
         if not at_venue:
@@ -209,6 +209,31 @@ def features_as_of(
             s, _, _ = _team_runs_and_conceded(m, team)
             scores.append(s)
         return float(np.mean(scores))
+
+    # Team's 1st-innings (batted first) average — overall + at this venue.
+    def bat_first_stats(team: str) -> tuple[float, float, int, int]:
+        """Return (overall_avg, venue_avg, overall_n, venue_n) for team's 1st-innings totals.
+        Falls back to venue_bat_avg when there are no bat-first samples."""
+        overall = []
+        at_venue = []
+        for m in prior:
+            if team not in (m.team1, m.team2):
+                continue
+            # Did this team bat first in this match?
+            team_is_first = (team == m.team1 and m.team1_is_bat_first) or \
+                            (team == m.team2 and not m.team1_is_bat_first)
+            if not team_is_first:
+                continue
+            score = m.team1_score if team == m.team1 else m.team2_score
+            overall.append(score)
+            if m.venue == venue:
+                at_venue.append(score)
+        overall_avg = float(np.mean(overall)) if overall else venue_bat_avg(team)
+        venue_avg = float(np.mean(at_venue)) if at_venue else overall_avg
+        return overall_avg, venue_avg, len(overall), len(at_venue)
+
+    t1_bf_overall, t1_bf_venue, t1_bf_n, t1_bf_venue_n = bat_first_stats(team1)
+    t2_bf_overall, t2_bf_venue, t2_bf_n, t2_bf_venue_n = bat_first_stats(team2)
 
     return {
         "t1_wr_recent": t1_form["wr"],
@@ -222,6 +247,14 @@ def features_as_of(
         "t2_recent_conceded": t2_form["avg_conceded"],
         "t1_venue_bat_avg": venue_bat_avg(team1),
         "t2_venue_bat_avg": venue_bat_avg(team2),
+        "t1_bf_overall": t1_bf_overall,
+        "t2_bf_overall": t2_bf_overall,
+        "t1_bf_venue": t1_bf_venue,
+        "t2_bf_venue": t2_bf_venue,
+        "t1_bf_n": t1_bf_n,
+        "t2_bf_n": t2_bf_n,
+        "t1_bf_venue_n": t1_bf_venue_n,
+        "t2_bf_venue_n": t2_bf_venue_n,
         "t1_venue_n": t1_venue_n,
         "t2_venue_n": t2_venue_n,
         "h2h_n": len(h2h_recent),
@@ -338,8 +371,11 @@ class Forecast:
     venue: str
     p_team1_wins: float
     p_team2_wins: float
-    projected_team1_score: tuple[int, int]  # (low, high) 1-sigma-ish
+    projected_team1_score: tuple[int, int]  # general (low, high) range
     projected_team2_score: tuple[int, int]
+    # "If this team bats first" — midpoint + low/high, and sample count for confidence.
+    t1_bat_first_proj: tuple[int, int, int]  # (low, high, n_samples)
+    t2_bat_first_proj: tuple[int, int, int]
     t1_form_str: str
     t2_form_str: str
     h2h_str: str
@@ -368,18 +404,33 @@ def predict(team1: str, team2: str, venue: str, as_of: Optional[dt.date] = None)
     # Re-fetch feats in caller orientation so form strings etc. align.
     feats = features_as_of(matches, as_of, team1, team2, venue)
 
-    # Projection: blend team's venue bat-avg with its recent runs.
+    # General projection: blend team's venue bat-avg with recent runs.
     def proj(team_key):
         venue_n = feats[f"{team_key}_venue_n"]
         bat_venue = feats[f"{team_key}_venue_bat_avg"]
         recent = feats[f"{team_key}_recent_runs"]
-        # More weight on venue data if we have enough samples.
         w_venue = min(1.0, venue_n / 6)
         mean = w_venue * bat_venue + (1 - w_venue) * recent
         return int(round(mean - 15)), int(round(mean + 15))
 
     t1_proj = proj("t1")
     t2_proj = proj("t2")
+
+    # Batting-first projection: blend venue-specific bat-first avg with overall bat-first avg,
+    # more weight on venue when we have enough samples.
+    def bat_first_proj(team_key):
+        venue_n = feats[f"{team_key}_bf_venue_n"]
+        bf_venue = feats[f"{team_key}_bf_venue"]
+        bf_overall = feats[f"{team_key}_bf_overall"]
+        w_venue = min(1.0, venue_n / 5)
+        mean = w_venue * bf_venue + (1 - w_venue) * bf_overall
+        n_total = feats[f"{team_key}_bf_n"]
+        # Widen the band when sample size is small.
+        band = 12 if n_total >= 30 else 18
+        return int(round(mean - band)), int(round(mean + band)), int(n_total)
+
+    t1_bf = bat_first_proj("t1")
+    t2_bf = bat_first_proj("t2")
 
     venue_note = (
         f"{venue or 'venue'} · {feats['t1_venue_n']} prior matches for {team1}, "
@@ -394,6 +445,8 @@ def predict(team1: str, team2: str, venue: str, as_of: Optional[dt.date] = None)
         p_team2_wins=1 - p1,
         projected_team1_score=t1_proj,
         projected_team2_score=t2_proj,
+        t1_bat_first_proj=t1_bf,
+        t2_bat_first_proj=t2_bf,
         t1_form_str=feats["t1_form_str"] or "—",
         t2_form_str=feats["t2_form_str"] or "—",
         h2h_str=feats["h2h_str"],
