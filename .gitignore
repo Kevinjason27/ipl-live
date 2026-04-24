@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+data/cricsheet/
+data/investigation/
+data/*.db
+data/*.jsonl
+.ipynb_checkpoints/
+.DS_Store

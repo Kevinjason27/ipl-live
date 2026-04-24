@@ -1,0 +1,359 @@
+"""
+Streamlit dashboard for IPL live scores.
+
+Run:  .venv/bin/streamlit run dashboard/app.py
+"""
+from __future__ import annotations
+
+import sys
+import time
+from pathlib import Path
+
+import streamlit as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from scraper.cricbuzz import discover_ipl_matches, fetch_live, pick_live_or_next
+from scraper.stats import compute
+from models.predict import predict_win_prob
+
+REFRESH_SEC = 30
+
+# Primary brand colours for IPL 2026 franchises, keyed by shortName.
+TEAM_COLOURS = {
+    "RCB":  ("#D5152B", "#000000"),
+    "GT":   ("#1B2133", "#B0A164"),
+    "CSK":  ("#FDB913", "#1B49A4"),
+    "MI":   ("#004BA0", "#D1AB3E"),
+    "KKR":  ("#3A225D", "#F2C500"),
+    "DC":   ("#17449B", "#EF1B23"),
+    "PBKS": ("#AA4545", "#DCDDDF"),
+    "RR":   ("#EA1A85", "#254AA5"),
+    "SRH":  ("#F7A721", "#000000"),
+    "LSG":  ("#005DB7", "#F57C1F"),
+}
+
+st.set_page_config(page_title="IPL 2026 Live", layout="wide")
+
+# Custom CSS: big readable score cards, subtle backgrounds, tight spacing.
+st.markdown(
+    """
+    <style>
+      .block-container { padding-top: 2rem; padding-bottom: 3rem; }
+      .team-card {
+          border-radius: 14px;
+          padding: 18px 22px;
+          color: white;
+          min-height: 130px;
+          box-shadow: 0 2px 10px rgba(0,0,0,0.18);
+      }
+      .team-card .name  { font-size: 14px; opacity: .85; letter-spacing: 1px; }
+      .team-card .short { font-size: 28px; font-weight: 700; margin-top: 2px; }
+      .team-card .score { font-size: 46px; font-weight: 800; line-height: 1.1; margin-top: 6px; }
+      .team-card .overs { font-size: 14px; opacity: .85; margin-top: 2px; }
+      .team-card .rr    { font-size: 12px; opacity: .75; margin-top: 6px; }
+      .team-card.batting { outline: 3px solid #FFD200; }
+      .status-bar {
+          background: #0F172A; color: #E2E8F0;
+          padding: 10px 18px; border-radius: 10px; margin: 14px 0 22px 0;
+          font-size: 15px; display: flex; justify-content: space-between;
+      }
+      .status-bar b { color: #FFD200; }
+      .player-row {
+          padding: 8px 14px; border-radius: 10px;
+          background: #F1F5F9; margin-bottom: 6px;
+          display: flex; justify-content: space-between;
+          font-size: 14px;
+      }
+      .player-row.active { background: #FEF3C7; border-left: 3px solid #D97706; }
+      .player-row .name { font-weight: 600; color: #111827; }
+      .player-row .fig  { color: #374151; font-variant-numeric: tabular-nums; }
+      .player-row .meta { color: #6B7280; font-size: 12px; }
+      .section-title {
+          font-size: 13px; letter-spacing: 1.5px; color: #6B7280;
+          font-weight: 600; margin: 4px 0 8px 0;
+      }
+      .metric-card {
+          background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px;
+          padding: 12px 14px; text-align: center;
+      }
+      .metric-card .label { font-size: 11px; color: #64748B; letter-spacing: 1px; }
+      .metric-card .value { font-size: 24px; font-weight: 700; color: #0F172A; margin-top: 4px; }
+      .recent-overs {
+          font-family: 'JetBrains Mono', 'Menlo', monospace;
+          background: #0F172A; color: #FFD200; padding: 12px 16px;
+          border-radius: 8px; font-size: 17px; letter-spacing: 1px;
+      }
+      .winprob-wrap { margin: 20px 0 10px 0; }
+      .winprob-bar {
+          position: relative; height: 34px; border-radius: 6px;
+          overflow: hidden; display: flex;
+          box-shadow: inset 0 1px 3px rgba(0,0,0,0.18);
+      }
+      .winprob-left, .winprob-right {
+          display: flex; align-items: center; justify-content: center;
+          color: white; font-weight: 700; font-size: 15px;
+          text-shadow: 0 1px 2px rgba(0,0,0,0.3);
+      }
+      .winprob-caption {
+          text-align: center; font-size: 11px; letter-spacing: 1.5px;
+          color: #6B7280; margin-top: 6px;
+      }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+def team_short(team: dict) -> str:
+    return team.get("shortName") or team.get("teamSName") or team.get("name", "??")[:3].upper()
+
+
+def team_name(team: dict) -> str:
+    return team.get("name") or team.get("teamName") or "—"
+
+
+def team_id(team: dict) -> int | None:
+    return team.get("teamId") or team.get("id")
+
+
+def team_colours(team: dict) -> tuple[str, str]:
+    return TEAM_COLOURS.get(team_short(team), ("#334155", "#F1F5F9"))
+
+
+def team_card_html(team: dict, innings: dict | None, is_batting: bool) -> str:
+    bg, accent = team_colours(team)
+    batting_class = "team-card batting" if is_batting else "team-card"
+    short = team_short(team)
+    name = team_name(team)
+    if innings:
+        score = f"{innings.get('score', 0)}/{innings.get('wickets', 0)}"
+        overs = f"({innings.get('overs', 0)} overs)"
+        try:
+            rr = innings["score"] / innings["overs"] if innings.get("overs") else 0
+            rr_txt = f"RR {rr:.2f}"
+        except Exception:
+            rr_txt = ""
+    else:
+        score = "—"
+        overs = "yet to bat" if not is_batting else ""
+        rr_txt = ""
+    return f"""
+      <div class="{batting_class}" style="background: linear-gradient(135deg, {bg} 0%, {bg}dd 100%);
+           border-left: 6px solid {accent};">
+        <div class="name">{name}</div>
+        <div class="short">{short}</div>
+        <div class="score">{score}</div>
+        <div class="overs">{overs}</div>
+        <div class="rr">{rr_txt}</div>
+      </div>
+    """
+
+
+def player_row_html(p: dict, kind: str, active: bool) -> str:
+    """kind is 'bat' or 'bowl'."""
+    cls = "player-row active" if active else "player-row"
+    name = p.get("name", "—")
+    if kind == "bat":
+        fig = f"{p.get('runs', 0)} ({p.get('balls', 0)})"
+        meta = f"4s: {p.get('fours', 0)} · 6s: {p.get('sixes', 0)} · SR {p.get('strikeRate', '—')}"
+    else:
+        fig = f"{p.get('overs', 0)}-{p.get('maidens', 0)}-{p.get('runs', 0)}-{p.get('wickets', 0)}"
+        meta = f"Econ {p.get('economy', '—')}"
+    marker = "● " if active else "&nbsp;&nbsp;"
+    return f"""
+      <div class="{cls}">
+        <div>
+          <div class="name">{marker}{name}</div>
+          <div class="meta">{meta}</div>
+        </div>
+        <div class="fig">{fig}</div>
+      </div>
+    """
+
+
+def metric_card_html(label: str, value) -> str:
+    v = "—" if value is None or value == "" else value
+    return f"""
+      <div class="metric-card">
+        <div class="label">{label}</div>
+        <div class="value">{v}</div>
+      </div>
+    """
+
+
+# --- sidebar: match picker ---
+with st.sidebar:
+    st.markdown("### Match")
+
+    @st.cache_data(ttl=60)
+    def _discover():
+        return discover_ipl_matches()
+
+    if st.button("Refresh match list"):
+        st.cache_data.clear()
+
+    matches = _discover()
+    if not matches:
+        st.error("No IPL 2026 matches found.")
+        st.stop()
+
+    preferred = pick_live_or_next(matches)
+    default_idx = matches.index(preferred) if preferred else 0
+    labels = [f"[{m.status_hint}] {m.title.split('-')[0].strip()}" for m in matches]
+    pick = st.selectbox("Select", range(len(matches)), index=default_idx, format_func=lambda i: labels[i])
+    match = matches[pick]
+
+    auto_refresh = st.checkbox("Auto-refresh 30s", value=True)
+    st.caption(f"[Source]({match.url})")
+
+
+# --- fetch live state ---
+snap = fetch_live(match.url)
+if snap is None:
+    st.error("Failed to extract live data. Try another match.")
+    st.stop()
+
+stats = compute(snap)
+
+# --- header strip ---
+left_h, right_h = st.columns([3, 1])
+with left_h:
+    venue = (snap.raw_header.get("venueInfo") or snap.raw_header.get("venue") or {})
+    venue_txt = f"{venue.get('ground', '')}, {venue.get('city', '')}".strip(", ")
+    st.markdown(f"#### {snap.series_name or 'Indian Premier League 2026'}")
+    st.caption(f"{match.title.split('-')[1].strip() if '-' in match.title else ''} · {venue_txt or snap.format}")
+with right_h:
+    st.markdown(f"<div style='text-align:right; color:#64748B; font-size:13px'>Updated {snap.fetched_at[11:19]} UTC</div>", unsafe_allow_html=True)
+
+# --- team scoreboard row ---
+t1, t2 = snap.team1, snap.team2
+t1_id, t2_id = team_id(t1), team_id(t2)
+
+inn1 = next((i for i in snap.innings_scores if i.get("batTeamId") == t1_id), None)
+inn2 = next((i for i in snap.innings_scores if i.get("batTeamId") == t2_id), None)
+
+is_t1_batting = snap.bat_team_id == t1_id
+is_t2_batting = snap.bat_team_id == t2_id
+
+col_l, col_mid, col_r = st.columns([5, 1, 5])
+with col_l:
+    st.markdown(team_card_html(t1, inn1, is_t1_batting), unsafe_allow_html=True)
+with col_mid:
+    st.markdown(
+        "<div style='text-align:center; font-size:22px; color:#94A3B8; padding-top:50px;'>VS</div>",
+        unsafe_allow_html=True,
+    )
+with col_r:
+    st.markdown(team_card_html(t2, inn2, is_t2_batting), unsafe_allow_html=True)
+
+# --- win probability bar ---
+p_bat = predict_win_prob(snap)
+if p_bat is not None:
+    bat_team = t1 if is_t1_batting else (t2 if is_t2_batting else None)
+    bowl_team = t2 if is_t1_batting else (t1 if is_t2_batting else None)
+    if bat_team and bowl_team:
+        bat_bg, _ = team_colours(bat_team)
+        bowl_bg, _ = team_colours(bowl_team)
+        bat_pct = round(p_bat * 100)
+        bowl_pct = 100 - bat_pct
+        st.markdown(
+            f"""
+            <div class='winprob-wrap'>
+              <div class='winprob-bar'>
+                <div class='winprob-left'
+                     style='background: {bat_bg}; flex: {bat_pct};'>
+                  {team_short(bat_team)} {bat_pct}%
+                </div>
+                <div class='winprob-right'
+                     style='background: {bowl_bg}; flex: {bowl_pct};'>
+                  {bowl_pct}% {team_short(bowl_team)}
+                </div>
+              </div>
+              <div class='winprob-caption'>WIN PROBABILITY</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+# --- status bar ---
+status_right = ""
+if snap.target:
+    status_right = f"Target <b>{snap.target}</b>"
+elif snap.current_innings_id == 1:
+    status_right = "1st innings"
+st.markdown(
+    f"<div class='status-bar'><span>{snap.status or snap.state or '—'}</span>"
+    f"<span>{status_right}</span></div>",
+    unsafe_allow_html=True,
+)
+
+# --- live metric cards (6 across) ---
+st.markdown("<div class='section-title'>LIVE</div>", unsafe_allow_html=True)
+m = st.columns(6)
+cards = [
+    ("CRR",          snap.current_run_rate),
+    ("RRR",          snap.required_run_rate if snap.required_run_rate not in (None, 0) else None),
+    ("PROJECTED",    stats.projected_innings_runs),
+    ("NEEDED",       stats.runs_needed),
+    ("BALLS LEFT",   stats.balls_remaining),
+    ("NRR DIFF",     stats.net_run_rate_match),
+]
+for col, (lbl, val) in zip(m, cards):
+    col.markdown(metric_card_html(lbl, val), unsafe_allow_html=True)
+
+st.write("")  # spacer
+
+# --- batters + bowlers ---
+c_bat, c_bowl = st.columns(2)
+with c_bat:
+    st.markdown("<div class='section-title'>AT THE CREASE</div>", unsafe_allow_html=True)
+    if snap.striker:
+        st.markdown(player_row_html(snap.striker, "bat", active=True), unsafe_allow_html=True)
+    if snap.non_striker:
+        st.markdown(player_row_html(snap.non_striker, "bat", active=False), unsafe_allow_html=True)
+    if not (snap.striker or snap.non_striker):
+        st.info("No batters on the crease yet.")
+    if snap.partnership_runs is not None:
+        st.caption(f"Partnership: {snap.partnership_runs} ({snap.partnership_balls} balls)")
+
+with c_bowl:
+    st.markdown("<div class='section-title'>BOWLING</div>", unsafe_allow_html=True)
+    if snap.bowler_striker:
+        st.markdown(player_row_html(snap.bowler_striker, "bowl", active=True), unsafe_allow_html=True)
+    if snap.bowler_non_striker:
+        st.markdown(player_row_html(snap.bowler_non_striker, "bowl", active=False), unsafe_allow_html=True)
+    if not (snap.bowler_striker or snap.bowler_non_striker):
+        st.info("No bowler on yet.")
+
+# --- recent overs + innings breakdown ---
+c_r, c_i = st.columns([1, 1])
+with c_r:
+    st.markdown("<div class='section-title'>RECENT OVERS</div>", unsafe_allow_html=True)
+    if snap.recent_ovr_stats:
+        st.markdown(f"<div class='recent-overs'>{snap.recent_ovr_stats}</div>", unsafe_allow_html=True)
+    else:
+        st.caption("Recent-overs data unavailable.")
+
+with c_i:
+    st.markdown("<div class='section-title'>INNINGS</div>", unsafe_allow_html=True)
+    if snap.innings_scores:
+        rows = [
+            {
+                "Inn": inn.get("inningsId"),
+                "Team": inn.get("batTeamName"),
+                "Score": f"{inn.get('score')}/{inn.get('wickets')}",
+                "Overs": inn.get("overs"),
+                "Balls": inn.get("ballNbr"),
+            }
+            for inn in snap.innings_scores
+        ]
+        st.dataframe(rows, hide_index=True, use_container_width=True)
+    else:
+        st.caption("Match not yet started.")
+
+st.caption(f"Source: Cricbuzz · Snapshot {snap.fetched_at}")
+
+if auto_refresh:
+    time.sleep(REFRESH_SEC)
+    st.rerun()
